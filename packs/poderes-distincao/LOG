@@ -1,0 +1,8 @@
+2026/12/10-22:46:47.805 17a4 Recovering log #31
+2026/12/10-22:46:47.888 17a4 Delete type=0 #31
+2026/12/10-22:46:47.888 17a4 Delete type=3 #29
+2026/12/10-22:48:16.350 22cc Level-0 table #36: started
+2026/12/10-22:48:16.350 22cc Level-0 table #36: 0 bytes OK
+2026/12/10-22:48:16.427 22cc Delete type=0 #34
+2026/12/10-22:48:16.566 22cc Manual compaction at level-0 from '!folders!62pUBDtKHHsJNktu' @ 72057594037927935 : 1 .. '!items.effects!z3jWvODx94urdqJ7.adI49lWVBUWljR9M' @ 0 : 0; will stop at (end)
+2026/12/10-22:48:16.566 22cc Manual compaction at level-1 from '!folders!62pUBDtKHHsJNktu' @ 72057594037927935 : 1 .. '!items.effects!z3jWvODx94urdqJ7.adI49lWVBUWljR9M' @ 0 : 0; will stop at (end)
