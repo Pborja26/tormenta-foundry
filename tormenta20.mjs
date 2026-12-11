@@ -126,6 +126,74 @@ function abilityScoreUpdates(atributos, prefix = "system.atributos") {
 
 const T20Conditions = {};
 
+/**
+ * Penalidades numéricas das condições (T20 v1.1), calculadas a partir dos status do ator.
+ * - Condições diferentes se somam (ex.: ofuscado + fraco = –4 em Luta).
+ * - Condições da mesma linha de evolução não se somam: vale só a mais forte
+ *   (abalado→apavorado, fraco→debilitado, frustrado→esmorecido, desprevenido→indefeso).
+ * - A mesma condição vinda de duas fontes conta uma vez (fatigado e exausto dão vulnerável uma vez).
+ * Campos: pericias (por id ou "*"), periciasAtr (perícias baseadas no atributo),
+ * atr (testes de atributo e perícias baseadas nele), defesa.
+ */
+const CONDITION_PENALTIES = {
+	abalado: { familia: "medo", nivel: 1, pericias: { "*": -2 } },
+	apavorado: { familia: "medo", nivel: 2, pericias: { "*": -5 } },
+	fraco: { familia: "fisico", nivel: 1, atr: { for: -2, des: -2, con: -2 } },
+	debilitado: { familia: "fisico", nivel: 2, atr: { for: -5, des: -5, con: -5 } },
+	frustrado: { familia: "mental", nivel: 1, atr: { int: -2, sab: -2, car: -2 } },
+	esmorecido: { familia: "mental", nivel: 2, atr: { int: -5, sab: -5, car: -5 } },
+	desprevenido: { familia: "guarda", nivel: 1, pericias: { refl: -5 }, defesa: -5 },
+	indefeso: { familia: "guarda", nivel: 2, pericias: { refl: -5 }, defesa: -10 },
+	agarrado: { pericias: { luta: -2, pont: -2 } },
+	enredado: { pericias: { luta: -2, pont: -2 } },
+	ofuscado: { pericias: { perc: -2, luta: -2, pont: -2 } },
+	caido: { pericias: { luta: -5 }, defesa: -5 },
+	cego: { periciasAtr: { for: -5, des: -5 } },
+	fascinado: { pericias: { perc: -5 } },
+	surdo: { pericias: { inic: -5 } },
+	vulneravel: { defesa: -2 }
+};
+
+/** Condições ativas que contam, já resolvendo as linhas de evolução. */
+function activeConditionPenalties(statuses) {
+	if (!statuses?.size) return [];
+	const porFamilia = {};
+	const ativas = [];
+	for (const [status, dados] of Object.entries(CONDITION_PENALTIES)) {
+		if (!statuses.has(status)) continue;
+		if (!dados.familia) ativas.push(dados);
+		else if (!porFamilia[dados.familia] || porFamilia[dados.familia].nivel < dados.nivel) porFamilia[dados.familia] = dados;
+	}
+	return ativas.concat(Object.values(porFamilia));
+}
+
+function conditionSkillPenalty(statuses, skillId, atributo) {
+	return activeConditionPenalties(statuses).reduce(
+		(t, c) =>
+			t
+			+ (c.pericias?.["*"] ?? 0)
+			+ (c.pericias?.[skillId] ?? 0)
+			+ (c.periciasAtr?.[atributo] ?? 0)
+			+ (c.atr?.[atributo] ?? 0),
+		0
+	);
+}
+
+function conditionDefensePenalty(statuses) {
+	return activeConditionPenalties(statuses).reduce((t, c) => t + (c.defesa ?? 0), 0);
+}
+
+function conditionAbilityPenalty(statuses, atributo) {
+	return activeConditionPenalties(statuses).reduce((t, c) => t + (c.atr?.[atributo] ?? 0), 0);
+}
+
+/** Chaves que as condições da tabela aplicavam por efeito ativo (agora calculadas pela tabela). */
+function isTableConditionChange(effect, key) {
+	if (!effect?.statuses?.size) return false;
+	if (!Array.from(effect.statuses).some((s) => s in CONDITION_PENALTIES)) return false;
+	return /^system\.(pericias\.[^.]+\.condi|attributes\.defesa\.(condi|outros)|modificadores\.atributos\.(for|des|con|int|sab|car))$/.test(key);
+}
+
 T20Conditions.abalado = {
 	name: "Abalado",
 	id: "abalado",
@@ -211,7 +279,7 @@ T20Conditions.caido = {
 	flags: { tormenta20: { condition: true } },
 	changes: [
 		{ key: "system.pericias.luta.condi", mode: 3, value: -5 },
-		{ key: "system.attributes.defesa.outros", mode: 3, value: -5 },
+		{ key: "system.attributes.defesa.condi", mode: 3, value: -5 },
 		{ key: "system.attributes.movement.*.base", mode: 3, value: 1.5 }
 	]
 };
@@ -8727,6 +8795,8 @@ class ActorT20 extends Actor {
 		if (["for", "des", "con"].includes(key) && bonuses.fisicos?.filter(Boolean).length) parts.push("@fisicos");
 		if (["int", "sab", "car"].includes(key) && bonuses.mentais?.filter(Boolean).length) parts.push("@mentais");
 		if (bonuses[key]?.filter(Boolean).length) parts.push(...bonuses[key]);
+		const penalidadeCondicao = conditionAbilityPenalty(this.statuses, key);
+		if (penalidadeCondicao) parts.push(penalidadeCondicao);
 
 		// Add provided extra roll parts
 		if (options.parts?.length > 0) {
@@ -9525,6 +9595,10 @@ effectMigration.migrateKnownEffectValues = function (doc) {
 		}
 	}
 	for (const change of changes) {
+		// Caído aplicava –5 no campo manual "outros" da Defesa, apagando o valor do jogador
+		if (temStatus("caido") && change.key === "system.attributes.defesa.outros" && Number(change.value) === -5) {
+			change.key = "system.attributes.defesa.condi";
+		}
 		if (change.key === "system.attributes.defesa.pda") {
 			if (temStatus("sobrecarregado") && Number(change.value) > 0) change.value = "-2";
 			else if (upgrade in pdaCorreto && Math.abs(Number(change.value)) === Math.abs(pdaCorreto[upgrade])) {
@@ -9745,6 +9819,9 @@ class ActiveEffectT20 extends ActiveEffect {
 	/** @inheritdoc */
 	apply(actor, change) {
 		if (change.key.match(/\.\?+\./)) return null;
+		// Penalidades numéricas das condições vêm de CONDITION_PENALTIES (soma entre condições,
+		// evolução substitui); as mudanças gravadas nos efeitos de condição são ignoradas.
+		if (isTableConditionChange(this, change.key)) return {};
 		if (change.key.startsWith("flags.tormenta20.")) change = this._prepareFlagChange(actor, change);
 		if (change.key.startsWith("system.attributes.movement") && change.key.match(/(walk|fly|burrow|climb|swim)$/)) {
 			change.key += change.mode == 2 ? ".bonus" : ".base";
@@ -17189,6 +17266,8 @@ class CreatureData extends Tormenta20TypeData {
 		if (skillData.pda && rollData.pda) parts.push("@pda");
 		if (skillData.size && rollData.tamanho) parts.push("@tamanho");
 		if (skillData.outros) parts.push(skillData.outros);
+		// condi = efeitos personalizados no campo + penalidades das condições (tabela)
+		skillData.condi = (Number(skillData.condi) || 0) + conditionSkillPenalty(this.parent?.statuses, skillId, skillData.atributo);
 		if (skillData.condi) parts.push(skillData.condi);
 
 		// GET GLOBAL ACTOR MODIFIERS
@@ -17248,6 +17327,7 @@ class AttributesFields {
 		if (armor) parts.push(armor.system.armadura.value);
 		if (shield) parts.push(shield.system.armadura.value);
 		if (defesa.outros) parts.push(defesa.outros);
+		defesa.condi = (Number(defesa.condi) || 0) + conditionDefensePenalty(actor?.statuses);
 		if (defesa.condi) parts.push(defesa.condi);
 
 		const result = simplifyRollFormula(parts.join("+"), rollData, {
